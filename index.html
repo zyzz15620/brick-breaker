@@ -1,0 +1,2328 @@
+<!DOCTYPE html>
+<!--
+    BRICK BREAKER - HTML5 Game
+    Created by: total650
+    Built with: Claude AI (Anthropic)
+    Date: 31/10/2025
+
+    A fully self-contained HTML5 brick breaker game with:
+    - 5 unique levels with special brick types (moving, chain reactions)
+    - 7 power-ups with rarity system (Common, Uncommon, Rare, Legendary)
+    - 15 achievements with progress tracking (saved in localStorage)
+    - High score tracking (saved in localStorage)
+    - Progressive difficulty system
+    - Combo system with visual milestones
+    - Web Audio API sound effects
+    - Particle effects and animations
+    - All in a single HTML file with no dependencies!
+-->
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Brick Breaker - HTML5 Game</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        body {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            background: linear-gradient(135deg, #1e3c72 0%, #2a5298 100%);
+            font-family: 'Arial', sans-serif;
+            overflow: hidden;
+        }
+
+        #gameContainer {
+            position: relative;
+            box-shadow: 0 10px 50px rgba(0, 0, 0, 0.5);
+            border-radius: 10px;
+            overflow: hidden;
+        }
+
+        #gameCanvas {
+            display: block;
+            background: #0a0e27;
+        }
+    </style>
+</head>
+<body>
+    <div id="gameContainer">
+        <canvas id="gameCanvas" width="800" height="600"></canvas>
+    </div>
+
+    <script>
+        // ============================================================
+        // CONSTANTS & CONFIGURATION
+        // ============================================================
+
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+
+        const GAME_WIDTH = 800;
+        const GAME_HEIGHT = 600;
+        const FPS = 60;
+
+        // Game states
+        const STATE = {
+            MENU: 'MENU',
+            PLAYING: 'PLAYING',
+            PAUSED: 'PAUSED',
+            LEVEL_COMPLETE: 'LEVEL_COMPLETE',
+            GAME_OVER: 'GAME_OVER'
+        };
+
+        // Physics constants
+        const PADDLE_WIDTH = 120;
+        const PADDLE_HEIGHT = 15;
+        const PADDLE_SPEED = 500;
+        const PADDLE_Y = GAME_HEIGHT - 50;
+
+        const BALL_RADIUS = 8;
+        const BALL_SPEED = 300;
+        const BALL_MAX_SPEED = 600;
+        const BALL_SPEED_INCREASE = 1.05;
+
+        const BRICK_WIDTH = 75;
+        const BRICK_HEIGHT = 25;
+        const BRICK_PADDING = 5;
+        const BRICK_OFFSET_TOP = 80;
+        const BRICK_OFFSET_LEFT = 35;
+
+        const POWERUP_SIZE = 20;
+        const POWERUP_FALL_SPEED = 150;
+        const POWERUP_DROP_CHANCE = 0.15;
+
+        const PARTICLE_COUNT = 15;
+        const PARTICLE_LIFETIME = 0.5;
+
+        // Colors
+        const COLORS = {
+            paddle: '#00ff88',
+            ball: '#ffffff',
+            brick1: '#ff6b6b',
+            brick2: '#feca57',
+            brick3: '#48dbfb',
+            unbreakable: '#5f27cd',
+            text: '#ffffff',
+            ui: '#00ff88'
+        };
+
+        // Power-up types
+        const POWERUP_TYPES = {
+            EXPAND: { color: '#00ff88', symbol: 'W', name: 'Wide Paddle' },
+            MULTI: { color: '#ff6b6b', symbol: 'M', name: 'Multi-Ball' },
+            SLOW: { color: '#48dbfb', symbol: 'S', name: 'Slow Motion' },
+            FIRE: { color: '#ff9ff3', symbol: 'F', name: 'Fireball' },
+            AMMO: { color: '#feca57', symbol: 'A', name: 'Ammo' },
+            STICKY: { color: '#54a0ff', symbol: 'G', name: 'Sticky Paddle' },
+            LASER: { color: '#ff6348', symbol: 'L', name: 'Laser' }
+        };
+
+        // ============================================================
+        // UTILITY FUNCTIONS
+        // ============================================================
+
+        function randomBetween(min, max) {
+            return Math.random() * (max - min) + min;
+        }
+
+        function randomInt(min, max) {
+            return Math.floor(Math.random() * (max - min + 1)) + min;
+        }
+
+        function randomChoice(array) {
+            return array[Math.floor(Math.random() * array.length)];
+        }
+
+        function distance(x1, y1, x2, y2) {
+            return Math.sqrt((x2 - x1) ** 2 + (y2 - y1) ** 2);
+        }
+
+        function rectCircleCollision(rect, circle) {
+            const closestX = Math.max(rect.x, Math.min(circle.x, rect.x + rect.width));
+            const closestY = Math.max(rect.y, Math.min(circle.y, rect.y + rect.height));
+            const dist = distance(circle.x, circle.y, closestX, closestY);
+            return dist < circle.radius;
+        }
+
+        function rectRectCollision(r1, r2) {
+            return r1.x < r2.x + r2.width &&
+                   r1.x + r1.width > r2.x &&
+                   r1.y < r2.y + r2.height &&
+                   r1.y + r1.height > r2.y;
+        }
+
+        function normalizeAngle(angle) {
+            while (angle < 0) angle += Math.PI * 2;
+            while (angle > Math.PI * 2) angle -= Math.PI * 2;
+            return angle;
+        }
+
+        // ============================================================
+        // SOUND SYSTEM
+        // ============================================================
+
+        let audioContext = null;
+        let soundEnabled = true;
+
+        // Initialize audio context on first user interaction
+        function initAudio() {
+            if (!audioContext) {
+                try {
+                    audioContext = new (window.AudioContext || window.webkitAudioContext)();
+                } catch (e) {
+                    console.warn('Web Audio API not supported');
+                    soundEnabled = false;
+                }
+            }
+        }
+
+        function playSound(frequency, duration, type = 'sine', volume = 0.3) {
+            if (!soundEnabled || !audioContext) return;
+
+            try {
+                const oscillator = audioContext.createOscillator();
+                const gainNode = audioContext.createGain();
+
+                oscillator.connect(gainNode);
+                gainNode.connect(audioContext.destination);
+
+                oscillator.type = type;
+                oscillator.frequency.value = frequency;
+
+                gainNode.gain.setValueAtTime(volume, audioContext.currentTime);
+                gainNode.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + duration);
+
+                oscillator.start(audioContext.currentTime);
+                oscillator.stop(audioContext.currentTime + duration);
+            } catch (e) {
+                // Silently fail if sound doesn't work
+            }
+        }
+
+        function playMultiToneSound(frequencies, duration, type = 'sine', volume = 0.2) {
+            if (!soundEnabled || !audioContext) return;
+
+            try {
+                frequencies.forEach((freq, index) => {
+                    setTimeout(() => playSound(freq, duration, type, volume), index * 50);
+                });
+            } catch (e) {
+                // Silently fail
+            }
+        }
+
+        // Sound effects
+        const sounds = {
+            paddleHit: () => playSound(300, 0.1, 'square', 0.2),
+            brickHit: () => playSound(400, 0.1, 'square', 0.15),
+            brickBreak: () => playMultiToneSound([600, 500, 400], 0.1, 'square', 0.15),
+            powerupCollect: () => playMultiToneSound([523, 659, 784], 0.15, 'sine', 0.2),
+            laserShoot: () => playSound(800, 0.1, 'sawtooth', 0.15),
+            chainReaction: () => playMultiToneSound([400, 500, 600, 700], 0.08, 'square', 0.12),
+            levelComplete: () => playMultiToneSound([523, 587, 659, 784, 880], 0.2, 'sine', 0.25),
+            gameOver: () => playMultiToneSound([400, 350, 300, 250], 0.3, 'sine', 0.2),
+            ballLost: () => playMultiToneSound([300, 250, 200], 0.2, 'sine', 0.15)
+        };
+
+        function toggleSound() {
+            soundEnabled = !soundEnabled;
+            localStorage.setItem('brickBreakerSound', soundEnabled);
+        }
+
+        function loadSoundSetting() {
+            const saved = localStorage.getItem('brickBreakerSound');
+            if (saved !== null) {
+                soundEnabled = saved === 'true';
+            }
+        }
+
+        // ============================================================
+        // ACHIEVEMENT SYSTEM
+        // ============================================================
+
+        const ACHIEVEMENTS = [
+            { id: 'first_brick', name: 'First Blood', desc: 'Destroy your first brick', icon: '🧱' },
+            { id: 'first_powerup', name: 'Power Player', desc: 'Collect your first power-up', icon: '⚡' },
+            { id: 'first_level', name: 'Getting Started', desc: 'Complete Level 1', icon: '🎯' },
+            { id: 'combo_5', name: 'Combo Starter', desc: 'Reach 5x combo', icon: '🔥' },
+            { id: 'combo_10', name: 'Combo Master', desc: 'Reach 10x combo', icon: '💥' },
+            { id: 'speed_level', name: 'Speed Demon', desc: 'Complete a level in 40 seconds', icon: '⚡' },
+            { id: 'speed_game', name: 'Time Lord', desc: 'Complete whole game in 8 minutes', icon: '⏱️' },
+            { id: 'bricks_50', name: 'Brick Breaker', desc: 'Destroy 50 bricks', icon: '🔨' },
+            { id: 'bricks_100', name: 'Demolition Expert', desc: 'Destroy 100 bricks', icon: '💣' },
+            { id: 'score_5k', name: 'Score Hunter', desc: 'Reach 5000 points', icon: '💰' },
+            { id: 'score_10k', name: 'High Roller', desc: 'Reach 10000 points', icon: '💎' },
+            { id: 'level_5', name: 'Conqueror', desc: 'Complete Level 5', icon: '🏆' },
+            { id: 'chain_reaction', name: 'Chain Master', desc: 'Trigger a chain reaction', icon: '⚛️' },
+            { id: 'ammo_10', name: 'Sharpshooter', desc: 'Hit 10 bricks with ammo', icon: '🎯' },
+            { id: 'powerups_10', name: 'Power Collector', desc: 'Collect 10 power-ups', icon: '🎁' }
+        ];
+
+        let achievementState = {
+            unlocked: [],
+            progress: {
+                bricksDestroyed: 0,
+                powerupsCollected: 0,
+                ammoHits: 0,
+                maxCombo: 0,
+                fastestLevel: 999,
+                fastestGame: 999
+            },
+            notification: null,
+            notificationTime: 0,
+            notificationIsNew: false,
+            sessionShown: [] // Track which achievements were shown this game session
+        };
+
+        function loadAchievements() {
+            const saved = localStorage.getItem('brickBreakerAchievements');
+            if (saved) {
+                try {
+                    achievementState = JSON.parse(saved);
+                    // Ensure notification is reset
+                    achievementState.notification = null;
+                    achievementState.notificationTime = 0;
+                } catch (e) {
+                    console.warn('Failed to load achievements');
+                }
+            }
+        }
+
+        function saveAchievements() {
+            localStorage.setItem('brickBreakerAchievements', JSON.stringify(achievementState));
+        }
+
+        function checkAchievement(id) {
+            const alreadyUnlocked = achievementState.unlocked.includes(id);
+            let achieved = false;
+            const progress = achievementState.progress;
+
+            switch (id) {
+                case 'first_brick':
+                    achieved = progress.bricksDestroyed >= 1;
+                    break;
+                case 'first_powerup':
+                    achieved = progress.powerupsCollected >= 1;
+                    break;
+                case 'first_level':
+                    achieved = gameState.currentLevel >= 1;
+                    break;
+                case 'combo_5':
+                    achieved = progress.maxCombo >= 5;
+                    break;
+                case 'combo_10':
+                    achieved = progress.maxCombo >= 10;
+                    break;
+                case 'speed_level':
+                    achieved = progress.fastestLevel <= 40;
+                    break;
+                case 'speed_game':
+                    achieved = progress.fastestGame <= 480; // 8 minutes in seconds
+                    break;
+                case 'bricks_50':
+                    achieved = progress.bricksDestroyed >= 50;
+                    break;
+                case 'bricks_100':
+                    achieved = progress.bricksDestroyed >= 100;
+                    break;
+                case 'score_5k':
+                    achieved = gameState.score >= 5000;
+                    break;
+                case 'score_10k':
+                    achieved = gameState.score >= 10000;
+                    break;
+                case 'level_5':
+                    // Level 5 is index 4, but when it's complete and you move to "next", currentLevel becomes 5
+                    // However, we repeat level 5, so check if we completed level index 4 at least once
+                    achieved = gameState.currentLevel >= 4 && gameState.state === STATE.LEVEL_COMPLETE;
+                    break;
+                case 'chain_reaction':
+                    // Set elsewhere when chain reaction happens
+                    break;
+                case 'ammo_10':
+                    achieved = progress.ammoHits >= 10;
+                    break;
+                case 'powerups_10':
+                    achieved = progress.powerupsCollected >= 10;
+                    break;
+            }
+
+            if (achieved) {
+                showAchievementNotification(id, alreadyUnlocked);
+
+                // Save to unlocked list if first time
+                if (!alreadyUnlocked) {
+                    achievementState.unlocked.push(id);
+                    saveAchievements();
+                }
+                return true;
+            }
+            return false;
+        }
+
+        function showAchievementNotification(id, wasAlreadyUnlocked) {
+            // Don't show if already shown this session
+            if (achievementState.sessionShown.includes(id)) return;
+
+            achievementState.sessionShown.push(id);
+
+            const achievement = ACHIEVEMENTS.find(a => a.id === id);
+            achievementState.notification = achievement;
+            achievementState.notificationTime = 3.0;
+            achievementState.notificationIsNew = !wasAlreadyUnlocked;
+
+            // Better achievement sound - higher pitched chime
+            playMultiToneSound([659, 784, 988], 0.2, 'sine', 0.15);
+            shake(10, 0.2);
+        }
+
+        function unlockAchievement(id) {
+            // For direct unlocks like chain reaction
+            const alreadyUnlocked = achievementState.unlocked.includes(id);
+            showAchievementNotification(id, alreadyUnlocked);
+
+            if (!alreadyUnlocked) {
+                achievementState.unlocked.push(id);
+                saveAchievements();
+            }
+        }
+
+        function checkAllAchievements() {
+            ACHIEVEMENTS.forEach(ach => checkAchievement(ach.id));
+        }
+
+        // ============================================================
+        // PARTICLE SYSTEM
+        // ============================================================
+
+        class Particle {
+            constructor(x, y, color) {
+                this.x = x;
+                this.y = y;
+                this.vx = randomBetween(-150, 150);
+                this.vy = randomBetween(-150, 150);
+                this.life = PARTICLE_LIFETIME;
+                this.maxLife = PARTICLE_LIFETIME;
+                this.color = color;
+                this.size = randomBetween(2, 5);
+            }
+
+            update(dt) {
+                this.x += this.vx * dt;
+                this.y += this.vy * dt;
+                this.vy += 300 * dt; // gravity
+                this.life -= dt;
+            }
+
+            render(ctx) {
+                const alpha = this.life / this.maxLife;
+                ctx.fillStyle = this.color + Math.floor(alpha * 255).toString(16).padStart(2, '0');
+                ctx.fillRect(this.x - this.size / 2, this.y - this.size / 2, this.size, this.size);
+            }
+
+            isDead() {
+                return this.life <= 0;
+            }
+        }
+
+        // ============================================================
+        // SCORE POPUP SYSTEM
+        // ============================================================
+
+        class ScorePopup {
+            constructor(x, y, score, comboMultiplier) {
+                this.x = x;
+                this.y = y;
+                this.score = score;
+                this.vy = -80; // Rise speed
+                this.life = 1.0;
+                this.maxLife = 1.0;
+                this.comboMultiplier = comboMultiplier;
+
+                // Color based on combo multiplier
+                if (comboMultiplier >= 10) {
+                    this.color = '#ff3333'; // Red for 10x+
+                } else if (comboMultiplier >= 6) {
+                    this.color = '#ff9933'; // Orange for 6-9x
+                } else if (comboMultiplier >= 2) {
+                    this.color = '#ffff33'; // Yellow for 2-5x
+                } else {
+                    this.color = '#ffffff'; // White for 1x
+                }
+            }
+
+            update(dt) {
+                this.y += this.vy * dt;
+                this.life -= dt;
+            }
+
+            render(ctx) {
+                const alpha = this.life / this.maxLife;
+                ctx.save();
+                ctx.globalAlpha = alpha;
+
+                // Shadow
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+                ctx.font = 'bold 20px Arial';
+                ctx.textAlign = 'center';
+                ctx.fillText(`+${this.score}`, this.x + 2, this.y + 2);
+
+                // Main text
+                ctx.fillStyle = this.color;
+                ctx.fillText(`+${this.score}`, this.x, this.y);
+
+                // Multiplier indicator
+                if (this.comboMultiplier > 1) {
+                    ctx.font = 'bold 14px Arial';
+                    ctx.fillText(`x${this.comboMultiplier}`, this.x, this.y + 18);
+                }
+
+                ctx.restore();
+            }
+
+            isDead() {
+                return this.life <= 0;
+            }
+        }
+
+        // ============================================================
+        // LASER SYSTEM
+        // ============================================================
+
+        class Laser {
+            constructor(x, y) {
+                this.x = x;
+                this.y = y;
+                this.width = 4;
+                this.height = 15;
+                this.speed = 400;
+                this.dead = false;
+            }
+
+            update(dt) {
+                this.y -= this.speed * dt;
+                if (this.y < 0) this.dead = true;
+            }
+
+            render(ctx) {
+                ctx.fillStyle = '#ff6348';
+                ctx.fillRect(this.x - this.width / 2, this.y, this.width, this.height);
+                ctx.fillStyle = '#fffa65';
+                ctx.fillRect(this.x - this.width / 2 + 1, this.y, 2, this.height);
+            }
+        }
+
+        // ============================================================
+        // BRICK CLASS
+        // ============================================================
+
+        class Brick {
+            constructor(x, y, durability, type = 'normal') {
+                this.x = x;
+                this.y = y;
+                this.width = BRICK_WIDTH;
+                this.height = BRICK_HEIGHT;
+                this.durability = durability;
+                this.maxDurability = durability;
+                this.type = type; // 'normal', 'moving', 'chain'
+                this.destroyed = false;
+                this.moveDirection = 1;
+                this.moveSpeed = 20;
+                this.moveRange = 40;
+                this.originalX = x;
+            }
+
+            hit() {
+                if (this.durability === -1) return false; // unbreakable
+                this.durability--;
+                if (this.durability <= 0) {
+                    this.destroyed = true;
+                    return true;
+                }
+                return false;
+            }
+
+            update(dt) {
+                if (this.type === 'moving') {
+                    this.x += this.moveSpeed * this.moveDirection * dt;
+
+                    // Check if we've exceeded the movement range
+                    const distance = this.x - this.originalX;
+                    if (distance > this.moveRange) {
+                        this.moveDirection = -1;
+                        this.x = this.originalX + this.moveRange;
+                    } else if (distance < -this.moveRange) {
+                        this.moveDirection = 1;
+                        this.x = this.originalX - this.moveRange;
+                    }
+                }
+            }
+
+            getColor() {
+                if (this.durability === -1) return COLORS.unbreakable;
+                if (this.durability === 1) return COLORS.brick1;
+                if (this.durability === 2) return COLORS.brick2;
+                if (this.durability >= 3) return COLORS.brick3;
+                return COLORS.brick1;
+            }
+
+            render(ctx) {
+                const color = this.getColor();
+
+                // Main brick
+                ctx.fillStyle = color;
+                ctx.fillRect(this.x, this.y, this.width, this.height);
+
+                // Highlight
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
+                ctx.fillRect(this.x, this.y, this.width, this.height / 3);
+
+                // Border
+                ctx.strokeStyle = 'rgba(0, 0, 0, 0.3)';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(this.x, this.y, this.width, this.height);
+
+                // Damage overlay (darken damaged bricks)
+                if (this.maxDurability > 1 && this.durability < this.maxDurability && this.durability > 0) {
+                    const damage = 1 - (this.durability / this.maxDurability);
+                    ctx.fillStyle = `rgba(0, 0, 0, ${damage * 0.3})`;
+                    ctx.fillRect(this.x, this.y, this.width, this.height);
+                }
+
+                // Special indicators
+                if (this.type === 'chain') {
+                    ctx.fillStyle = '#ffffff';
+                    ctx.font = '12px Arial';
+                    ctx.textAlign = 'center';
+                    ctx.fillText('*', this.x + this.width / 2, this.y + this.height / 2 + 4);
+                }
+            }
+        }
+
+        // ============================================================
+        // BALL CLASS
+        // ============================================================
+
+        class Ball {
+            constructor(x, y, vx, vy) {
+                this.x = x;
+                this.y = y;
+                this.vx = vx;
+                this.vy = vy;
+                this.radius = BALL_RADIUS;
+                this.stuck = true;
+                this.stuckOffset = 0;
+                this.fireball = false;
+                this.fireballTime = 0;
+                this.trail = [];
+            }
+
+            launch(angle) {
+                if (!this.stuck) return;
+                this.stuck = false;
+                // Apply difficulty multiplier to base speed
+                const difficultyMultiplier = 1 + (gameState.difficultyLevel - 1) * 0.15;
+                const speed = BALL_SPEED * difficultyMultiplier;
+                this.vx = Math.cos(angle) * speed;
+                this.vy = Math.sin(angle) * speed;
+            }
+
+            update(dt, paddle) {
+                if (this.stuck) {
+                    this.x = paddle.x + paddle.width / 2 + this.stuckOffset;
+                    this.y = paddle.y - this.radius;
+                    return;
+                }
+
+                // Update fireball timer
+                if (this.fireball) {
+                    this.fireballTime -= dt;
+                    if (this.fireballTime <= 0) {
+                        this.fireball = false;
+                    }
+                }
+
+                // Trail effect
+                this.trail.push({ x: this.x, y: this.y, life: 0.1 });
+                this.trail = this.trail.filter(t => {
+                    t.life -= dt;
+                    return t.life > 0;
+                });
+
+                // Movement
+                this.x += this.vx * dt;
+                this.y += this.vy * dt;
+
+                // Wall collision
+                if (this.x - this.radius < 0) {
+                    this.x = this.radius;
+                    this.vx = Math.abs(this.vx);
+                }
+                if (this.x + this.radius > GAME_WIDTH) {
+                    this.x = GAME_WIDTH - this.radius;
+                    this.vx = -Math.abs(this.vx);
+                }
+                if (this.y - this.radius < 0) {
+                    this.y = this.radius;
+                    this.vy = Math.abs(this.vy);
+                }
+            }
+
+            reset(paddle) {
+                this.stuck = true;
+                this.stuckOffset = 0;
+                this.x = paddle.x + paddle.width / 2;
+                this.y = paddle.y - this.radius;
+                this.vx = 0;
+                this.vy = 0;
+                this.fireball = false;
+            }
+
+            render(ctx) {
+                // Trail
+                this.trail.forEach((t, i) => {
+                    const alpha = t.life * 10;
+                    ctx.fillStyle = `rgba(255, 255, 255, ${alpha * 0.3})`;
+                    const size = this.radius * alpha;
+                    ctx.beginPath();
+                    ctx.arc(t.x, t.y, size, 0, Math.PI * 2);
+                    ctx.fill();
+                });
+
+                // Ball
+                ctx.fillStyle = this.fireball ? '#ff9ff3' : COLORS.ball;
+                ctx.beginPath();
+                ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Fireball effect
+                if (this.fireball) {
+                    ctx.strokeStyle = '#fffa65';
+                    ctx.lineWidth = 2;
+                    ctx.beginPath();
+                    ctx.arc(this.x, this.y, this.radius + 2, 0, Math.PI * 2);
+                    ctx.stroke();
+                }
+
+                // Highlight
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
+                ctx.beginPath();
+                ctx.arc(this.x - 2, this.y - 2, this.radius / 2, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            isDead() {
+                return this.y - this.radius > GAME_HEIGHT;
+            }
+        }
+
+        // ============================================================
+        // PADDLE CLASS
+        // ============================================================
+
+        class Paddle {
+            constructor() {
+                this.width = PADDLE_WIDTH;
+                this.height = PADDLE_HEIGHT;
+                this.x = GAME_WIDTH / 2 - this.width / 2;
+                this.y = PADDLE_Y;
+                this.speed = PADDLE_SPEED;
+                this.vx = 0;
+                this.expandTime = 0;
+                this.stickyTime = 0;
+                this.laserTime = 0;
+                this.originalWidth = PADDLE_WIDTH;
+            }
+
+            update(dt) {
+                // Movement
+                this.x += this.vx * dt;
+
+                // Boundary
+                if (this.x < 0) this.x = 0;
+                if (this.x + this.width > GAME_WIDTH) this.x = GAME_WIDTH - this.width;
+
+                // Power-up timers
+                if (this.expandTime > 0) {
+                    this.expandTime -= dt;
+                    if (this.expandTime <= 0) {
+                        this.width = this.originalWidth;
+                    }
+                }
+
+                if (this.stickyTime > 0) {
+                    this.stickyTime -= dt;
+                }
+
+                if (this.laserTime > 0) {
+                    this.laserTime -= dt;
+                }
+            }
+
+            render(ctx) {
+                // Shadow
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.3)';
+                ctx.fillRect(this.x + 2, this.y + 2, this.width, this.height);
+
+                // Main paddle
+                const gradient = ctx.createLinearGradient(this.x, this.y, this.x, this.y + this.height);
+                gradient.addColorStop(0, COLORS.paddle);
+                gradient.addColorStop(1, '#00cc66');
+                ctx.fillStyle = gradient;
+                ctx.fillRect(this.x, this.y, this.width, this.height);
+
+                // Power-up indicators
+                if (this.expandTime > 0) {
+                    ctx.strokeStyle = '#00ff88';
+                    ctx.lineWidth = 2;
+                    ctx.strokeRect(this.x - 2, this.y - 2, this.width + 4, this.height + 4);
+                }
+
+                if (this.stickyTime > 0) {
+                    ctx.fillStyle = '#54a0ff';
+                    ctx.fillRect(this.x, this.y, this.width, 3);
+                }
+
+                if (this.laserTime > 0) {
+                    ctx.fillStyle = '#ff6348';
+                    ctx.fillRect(this.x + 5, this.y, 3, this.height);
+                    ctx.fillRect(this.x + this.width - 8, this.y, 3, this.height);
+                }
+
+                // Highlight
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.3)';
+                ctx.fillRect(this.x, this.y, this.width, this.height / 2);
+            }
+        }
+
+        // ============================================================
+        // POWERUP CLASS
+        // ============================================================
+
+        class PowerUp {
+            constructor(x, y, type, rarity = 'common') {
+                this.x = x;
+                this.y = y;
+                this.width = POWERUP_SIZE;
+                this.height = POWERUP_SIZE;
+                this.type = type;
+                this.rarity = rarity;
+                this.vy = POWERUP_FALL_SPEED;
+                this.dead = false;
+                this.glowPhase = 0;
+            }
+
+            update(dt) {
+                this.y += this.vy * dt;
+                this.glowPhase += dt * 5;
+                if (this.y > GAME_HEIGHT) this.dead = true;
+            }
+
+            render(ctx) {
+                const powerup = POWERUP_TYPES[this.type];
+
+                ctx.save();
+
+                // Rarity glow
+                if (this.rarity !== 'common') {
+                    const glowSize = Math.sin(this.glowPhase) * 2 + 3;
+                    let glowColor;
+                    if (this.rarity === 'legendary') {
+                        const hue = (this.glowPhase * 50) % 360;
+                        glowColor = `hsl(${hue}, 100%, 50%)`;
+                    } else if (this.rarity === 'rare') {
+                        glowColor = '#9933ff';
+                    } else {
+                        glowColor = '#3399ff';
+                    }
+
+                    ctx.shadowBlur = 15;
+                    ctx.shadowColor = glowColor;
+
+                    ctx.strokeStyle = glowColor;
+                    ctx.lineWidth = glowSize;
+                    ctx.strokeRect(this.x - glowSize/2, this.y - glowSize/2,
+                                  this.width + glowSize, this.height + glowSize);
+                }
+
+                // Background
+                ctx.fillStyle = powerup.color;
+                ctx.fillRect(this.x, this.y, this.width, this.height);
+
+                // Border
+                ctx.strokeStyle = '#ffffff';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(this.x, this.y, this.width, this.height);
+
+                // Symbol
+                ctx.fillStyle = '#ffffff';
+                ctx.font = 'bold 14px Arial';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(powerup.symbol, this.x + this.width / 2, this.y + this.height / 2);
+
+                ctx.restore();
+            }
+        }
+
+        // ============================================================
+        // LEVEL DEFINITIONS
+        // ============================================================
+
+        const LEVELS = [
+            // Level 1: Simple pattern
+            {
+                bricks: function() {
+                    const bricks = [];
+                    for (let row = 0; row < 5; row++) {
+                        for (let col = 0; col < 9; col++) {
+                            const x = BRICK_OFFSET_LEFT + col * (BRICK_WIDTH + BRICK_PADDING);
+                            const y = BRICK_OFFSET_TOP + row * (BRICK_HEIGHT + BRICK_PADDING);
+                            const durability = row < 2 ? 1 : (row < 4 ? 2 : 1);
+                            bricks.push(new Brick(x, y, durability));
+                        }
+                    }
+                    return bricks;
+                },
+                background: '#0a0e27'
+            },
+
+            // Level 2: Pyramid with chain bricks
+            {
+                bricks: function() {
+                    const bricks = [];
+                    for (let row = 0; row < 7; row++) {
+                        const bricksInRow = 9 - row;
+                        for (let col = 0; col < bricksInRow; col++) {
+                            const x = BRICK_OFFSET_LEFT + (col + row / 2) * (BRICK_WIDTH + BRICK_PADDING);
+                            const y = BRICK_OFFSET_TOP + row * (BRICK_HEIGHT + BRICK_PADDING);
+                            const durability = row % 2 === 0 ? 2 : 1;
+                            const type = col === Math.floor(bricksInRow / 2) ? 'chain' : 'normal';
+                            bricks.push(new Brick(x, y, durability, type));
+                        }
+                    }
+                    return bricks;
+                },
+                background: '#0f1419'
+            },
+
+            // Level 3: Moving bricks
+            {
+                bricks: function() {
+                    const bricks = [];
+                    for (let row = 0; row < 6; row++) {
+                        for (let col = 0; col < 8; col++) {
+                            const x = BRICK_OFFSET_LEFT + 10 + col * (BRICK_WIDTH + BRICK_PADDING);
+                            const y = BRICK_OFFSET_TOP + row * (BRICK_HEIGHT + BRICK_PADDING);
+                            const durability = row === 2 || row === 4 ? 3 : 1;
+                            const type = row === 1 || row === 3 ? 'moving' : 'normal';
+                            bricks.push(new Brick(x, y, durability, type));
+                        }
+                    }
+                    return bricks;
+                },
+                background: '#1a0e2e'
+            },
+
+            // Level 4: Checkerboard with chain reactions
+            {
+                bricks: function() {
+                    const bricks = [];
+                    for (let row = 0; row < 7; row++) {
+                        for (let col = 0; col < 9; col++) {
+                            // Checkerboard pattern
+                            if ((row + col) % 2 === 0) continue;
+
+                            const x = BRICK_OFFSET_LEFT + col * (BRICK_WIDTH + BRICK_PADDING);
+                            const y = BRICK_OFFSET_TOP + row * (BRICK_HEIGHT + BRICK_PADDING);
+                            const durability = row < 2 ? 1 : (row < 5 ? 2 : 3);
+                            const type = (row === 3 && col % 2 === 1) ? 'chain' : 'normal';
+                            bricks.push(new Brick(x, y, durability, type));
+                        }
+                    }
+                    return bricks;
+                },
+                background: '#0d1b2a'
+            },
+
+            // Level 5: Diamond formation with moving and chain bricks
+            {
+                bricks: function() {
+                    const bricks = [];
+                    const pattern = [
+                        [0, 0, 0, 0, 3, 0, 0, 0, 0],
+                        [0, 0, 0, 2, 3, 2, 0, 0, 0],
+                        [0, 0, 2, 1, 2, 1, 2, 0, 0],
+                        [0, 2, 1, 1, 1, 1, 1, 2, 0],
+                        [0, 0, 2, 1, 2, 1, 2, 0, 0],
+                        [0, 0, 0, 2, 3, 2, 0, 0, 0],
+                        [0, 0, 0, 0, 3, 0, 0, 0, 0]
+                    ];
+
+                    for (let row = 0; row < pattern.length; row++) {
+                        for (let col = 0; col < pattern[row].length; col++) {
+                            if (pattern[row][col] === 0) continue;
+                            const x = BRICK_OFFSET_LEFT + col * (BRICK_WIDTH + BRICK_PADDING);
+                            const y = BRICK_OFFSET_TOP + row * (BRICK_HEIGHT + BRICK_PADDING);
+                            const durability = pattern[row][col];
+                            // Moving bricks on row 3 (middle), chain bricks for 3-durability
+                            const type = row === 3 ? 'moving' : (durability === 3 ? 'chain' : 'normal');
+                            bricks.push(new Brick(x, y, durability, type));
+                        }
+                    }
+                    return bricks;
+                },
+                background: '#16213e'
+            }
+        ];
+
+        // ============================================================
+        // GAME STATE
+        // ============================================================
+
+        const gameState = {
+            state: STATE.MENU,
+            currentLevel: 0,
+            score: 0,
+            lives: 3,
+            highScore: 0,
+            combo: 0,
+            ammo: 0,
+            paddle: null,
+            balls: [],
+            bricks: [],
+            powerups: [],
+            particles: [],
+            lasers: [],
+            scorePopups: [],
+            slowMotion: false,
+            slowMotionTime: 0,
+            shakeAmount: 0,
+            shakeTime: 0,
+            comboScale: 1,
+            comboMilestone: 0,
+            comboMilestoneTime: 0,
+            flashEffect: 0,
+            difficultyLevel: 1,
+            timeSinceLastIncrease: 0,
+            difficultyNotification: 0,
+            levelStartTime: 0,
+            gameStartTime: 0,
+            keys: {},
+            mouse: { x: GAME_WIDTH / 2, y: PADDLE_Y },
+            lastBallPaddleTouch: false
+        };
+
+        // ============================================================
+        // GAME FUNCTIONS
+        // ============================================================
+
+        function initGame() {
+            loadHighScore();
+            loadSoundSetting();
+            loadAchievements();
+            initAudio();
+            gameState.paddle = new Paddle();
+            gameState.balls = [new Ball(GAME_WIDTH / 2, PADDLE_Y - BALL_RADIUS, 0, -BALL_SPEED)];
+            gameState.balls[0].reset(gameState.paddle);
+        }
+
+        function loadHighScore() {
+            const saved = localStorage.getItem('brickBreakerHighScore');
+            if (saved) {
+                gameState.highScore = parseInt(saved);
+            }
+        }
+
+        function saveHighScore() {
+            if (gameState.score > gameState.highScore) {
+                gameState.highScore = gameState.score;
+                localStorage.setItem('brickBreakerHighScore', gameState.highScore);
+            }
+        }
+
+        function startGame() {
+            gameState.state = STATE.PLAYING;
+            gameState.currentLevel = 0;
+            gameState.score = 0;
+            gameState.lives = 3;
+            gameState.combo = 0;
+            gameState.ammo = 3;
+            gameState.difficultyLevel = 1;
+            gameState.timeSinceLastIncrease = 0;
+            gameState.gameStartTime = Date.now() / 1000; // Track game start time in seconds
+            achievementState.sessionShown = []; // Reset session achievements
+            loadLevel(0);
+        }
+
+        function loadLevel(levelIndex) {
+            if (levelIndex >= LEVELS.length) {
+                levelIndex = LEVELS.length - 1; // repeat last level
+            }
+
+            gameState.currentLevel = levelIndex;
+            gameState.bricks = LEVELS[levelIndex].bricks();
+            gameState.powerups = [];
+            gameState.particles = [];
+            gameState.lasers = [];
+            gameState.scorePopups = [];
+            gameState.levelStartTime = Date.now() / 1000; // Track level start time
+
+            // Reset difficulty for each level
+            gameState.difficultyLevel = 1;
+            gameState.timeSinceLastIncrease = 0;
+            gameState.difficultyNotification = 0;
+
+            // Reset paddle and ball
+            gameState.paddle = new Paddle();
+            gameState.balls = [new Ball(GAME_WIDTH / 2, PADDLE_Y - BALL_RADIUS, 0, -BALL_SPEED)];
+            gameState.balls[0].reset(gameState.paddle);
+
+            gameState.state = STATE.PLAYING;
+        }
+
+        function loseLife() {
+            gameState.lives--;
+            if (gameState.lives <= 0) {
+                gameState.state = STATE.GAME_OVER;
+                saveHighScore();
+                sounds.gameOver();
+            } else {
+                // Reset ball
+                gameState.balls = [new Ball(GAME_WIDTH / 2, PADDLE_Y - BALL_RADIUS, 0, -BALL_SPEED)];
+                gameState.balls[0].reset(gameState.paddle);
+                gameState.paddle = new Paddle();
+                sounds.ballLost();
+            }
+        }
+
+        function checkLevelComplete() {
+            const breakableBricks = gameState.bricks.filter(b => !b.destroyed && b.durability !== -1);
+            if (breakableBricks.length === 0) {
+                gameState.state = STATE.LEVEL_COMPLETE;
+                gameState.score += 1000 * (gameState.currentLevel + 1);
+                saveHighScore();
+                sounds.levelComplete();
+
+                // Track level completion time
+                const levelTime = Date.now() / 1000 - gameState.levelStartTime;
+                if (levelTime < achievementState.progress.fastestLevel) {
+                    achievementState.progress.fastestLevel = levelTime;
+                }
+
+                // Check if game is complete (level 5 finished)
+                if (gameState.currentLevel === 4) { // Level 5 is index 4
+                    const gameTime = Date.now() / 1000 - gameState.gameStartTime;
+                    if (gameTime < achievementState.progress.fastestGame) {
+                        achievementState.progress.fastestGame = gameTime;
+                    }
+                }
+
+                checkAllAchievements();
+            }
+        }
+
+        function nextLevel() {
+            loadLevel(gameState.currentLevel + 1);
+        }
+
+        function spawnPowerUp(x, y) {
+            if (Math.random() < POWERUP_DROP_CHANCE) {
+                // Weighted rarity selection
+                const rand = Math.random() * 100;
+                let rarity, rarityPool;
+
+                if (rand < 2) { // 2% Legendary
+                    rarity = 'legendary';
+                    rarityPool = ['AMMO'];
+                } else if (rand < 10) { // 8% Rare
+                    rarity = 'rare';
+                    rarityPool = ['FIRE', 'LASER'];
+                } else if (rand < 40) { // 30% Uncommon
+                    rarity = 'uncommon';
+                    rarityPool = ['MULTI', 'SLOW'];
+                } else { // 60% Common
+                    rarity = 'common';
+                    rarityPool = ['EXPAND', 'STICKY'];
+                }
+
+                const type = randomChoice(rarityPool);
+                gameState.powerups.push(new PowerUp(x, y, type, rarity));
+
+                // Flash effect for rare+
+                if (rarity === 'legendary' || rarity === 'rare') {
+                    gameState.flashEffect = 0.3;
+                }
+            }
+        }
+
+        function activatePowerUp(type) {
+            const paddle = gameState.paddle;
+
+            switch (type) {
+                case 'EXPAND':
+                    paddle.width = PADDLE_WIDTH * 1.5;
+                    paddle.expandTime = 10;
+                    break;
+
+                case 'MULTI':
+                    const originalBalls = [...gameState.balls];
+                    originalBalls.forEach(ball => {
+                        if (!ball.stuck) {
+                            const angle1 = Math.atan2(ball.vy, ball.vx) + 0.3;
+                            const angle2 = Math.atan2(ball.vy, ball.vx) - 0.3;
+                            const speed = Math.sqrt(ball.vx ** 2 + ball.vy ** 2);
+
+                            const newBall1 = new Ball(ball.x, ball.y, Math.cos(angle1) * speed, Math.sin(angle1) * speed);
+                            newBall1.stuck = false;
+                            gameState.balls.push(newBall1);
+
+                            const newBall2 = new Ball(ball.x, ball.y, Math.cos(angle2) * speed, Math.sin(angle2) * speed);
+                            newBall2.stuck = false;
+                            gameState.balls.push(newBall2);
+                        }
+                    });
+                    break;
+
+                case 'SLOW':
+                    gameState.slowMotion = true;
+                    gameState.slowMotionTime = 8;
+                    break;
+
+                case 'FIRE':
+                    gameState.balls.forEach(ball => {
+                        ball.fireball = true;
+                        ball.fireballTime = 10;
+                    });
+                    break;
+
+                case 'AMMO':
+                    gameState.ammo += 5;
+                    break;
+
+                case 'STICKY':
+                    paddle.stickyTime = 12;
+                    break;
+
+                case 'LASER':
+                    paddle.laserTime = 15;
+                    break;
+            }
+        }
+
+        function spawnParticles(x, y, color) {
+            for (let i = 0; i < PARTICLE_COUNT; i++) {
+                gameState.particles.push(new Particle(x, y, color));
+            }
+        }
+
+        function shake(amount, duration) {
+            gameState.shakeAmount = amount;
+            gameState.shakeTime = duration;
+        }
+
+        function chainReaction(brick) {
+            const range = 100;
+            gameState.bricks.forEach(other => {
+                if (other === brick || other.destroyed) return;
+                const dist = distance(brick.x + brick.width / 2, brick.y + brick.height / 2,
+                                     other.x + other.width / 2, other.y + other.height / 2);
+                if (dist < range) {
+                    const destroyed = other.hit();
+                    if (destroyed) {
+                        gameState.score += (other.maxDurability * 10) * Math.max(1, gameState.combo);
+                        spawnParticles(other.x + other.width / 2, other.y + other.height / 2, other.getColor());
+                        spawnPowerUp(other.x + other.width / 2, other.y + other.height / 2);
+                    }
+                }
+            });
+        }
+
+        // ============================================================
+        // UPDATE LOGIC
+        // ============================================================
+
+        function update(dt) {
+            if (gameState.state !== STATE.PLAYING) return;
+
+            // Slow motion effect
+            if (gameState.slowMotion) {
+                gameState.slowMotionTime -= dt;
+                if (gameState.slowMotionTime <= 0) {
+                    gameState.slowMotion = false;
+                }
+                dt *= 0.5;
+            }
+
+            // Screen shake
+            if (gameState.shakeTime > 0) {
+                gameState.shakeTime -= dt;
+            }
+
+            // Combo scale animation (lerp back to 1)
+            gameState.comboScale += (1 - gameState.comboScale) * dt * 8;
+
+            // Combo milestone timer
+            if (gameState.comboMilestoneTime > 0) {
+                gameState.comboMilestoneTime -= dt;
+            }
+
+            // Flash effect
+            if (gameState.flashEffect > 0) {
+                gameState.flashEffect -= dt * 2;
+            }
+
+            // Achievement notification timer
+            if (achievementState.notificationTime > 0) {
+                achievementState.notificationTime -= dt;
+                if (achievementState.notificationTime <= 0) {
+                    achievementState.notification = null;
+                }
+            }
+
+            // Progressive difficulty
+            gameState.timeSinceLastIncrease += dt;
+            if (gameState.timeSinceLastIncrease >= 30 && gameState.difficultyLevel < 10) {
+                gameState.difficultyLevel++;
+                gameState.timeSinceLastIncrease = 0;
+                gameState.difficultyNotification = 2.0;
+
+                // Increase ball speed for all balls (stuck or not)
+                gameState.balls.forEach(ball => {
+                    const speed = Math.sqrt(ball.vx ** 2 + ball.vy ** 2);
+                    const newSpeed = speed * 1.2; // Increased to 20% boost per level
+
+                    if (!ball.stuck && speed > 0) {
+                        const angle = Math.atan2(ball.vy, ball.vx);
+                        ball.vx = Math.cos(angle) * newSpeed;
+                        ball.vy = Math.sin(angle) * newSpeed;
+                    }
+                });
+
+                shake(10, 0.2);
+                playSound(600, 0.15, 'square', 0.2); // Rising alarm sound
+            }
+
+            if (gameState.difficultyNotification > 0) {
+                gameState.difficultyNotification -= dt;
+            }
+
+            // Paddle
+            gameState.paddle.update(dt);
+
+            // Balls
+            gameState.balls.forEach(ball => {
+                ball.update(dt, gameState.paddle);
+
+                // Paddle collision
+                if (rectCircleCollision(gameState.paddle, ball) && ball.vy > 0) {
+                    // Calculate hit position (-1 to 1)
+                    const hitPos = (ball.x - (gameState.paddle.x + gameState.paddle.width / 2)) / (gameState.paddle.width / 2);
+                    const angle = hitPos * (Math.PI / 3); // max 60 degree angle
+                    const speed = Math.sqrt(ball.vx ** 2 + ball.vy ** 2);
+
+                    ball.vy = -Math.abs(ball.vy);
+                    ball.vx = Math.sin(angle) * speed;
+                    ball.vy = -Math.cos(angle) * speed;
+
+                    // Sticky paddle
+                    if (gameState.paddle.stickyTime > 0 && !ball.stuck) {
+                        ball.stuck = true;
+                        ball.stuckOffset = ball.x - (gameState.paddle.x + gameState.paddle.width / 2);
+                    }
+
+                    gameState.lastBallPaddleTouch = true;
+                    sounds.paddleHit();
+                }
+
+                // Brick collision
+                gameState.bricks.forEach(brick => {
+                    if (brick.destroyed) return;
+
+                    if (rectCircleCollision(brick, ball)) {
+                        const destroyed = brick.hit();
+
+                        if (destroyed) {
+                            // Score with combo
+                            if (gameState.lastBallPaddleTouch) {
+                                gameState.combo = 0;
+                            } else {
+                                gameState.combo++;
+
+                                // Combo scale animation
+                                gameState.comboScale = 1.5;
+
+                                // Check for milestones (5, 10, 25, 50)
+                                const milestones = [5, 10, 25, 50];
+                                if (milestones.includes(gameState.combo)) {
+                                    gameState.comboMilestone = gameState.combo;
+                                    gameState.comboMilestoneTime = 2.0;
+                                    gameState.flashEffect = 0.5;
+                                    shake(15, 0.3);
+
+                                    // Extra particle burst
+                                    for (let i = 0; i < 30; i++) {
+                                        gameState.particles.push(new Particle(
+                                            GAME_WIDTH / 2,
+                                            150,
+                                            gameState.combo >= 25 ? '#ff00ff' : '#ffff00'
+                                        ));
+                                    }
+
+                                    // Special sound
+                                    sounds.levelComplete();
+                                }
+                            }
+                            gameState.lastBallPaddleTouch = false;
+
+                            const points = (brick.maxDurability * 10) * Math.max(1, gameState.combo);
+                            gameState.score += points;
+
+                            // Achievement tracking
+                            achievementState.progress.bricksDestroyed++;
+                            achievementState.progress.maxCombo = Math.max(achievementState.progress.maxCombo, gameState.combo);
+                            checkAllAchievements();
+
+                            // Spawn score popup
+                            gameState.scorePopups.push(new ScorePopup(
+                                brick.x + brick.width / 2,
+                                brick.y + brick.height / 2,
+                                points,
+                                Math.max(1, gameState.combo)
+                            ));
+
+                            spawnParticles(brick.x + brick.width / 2, brick.y + brick.height / 2, brick.getColor());
+                            spawnPowerUp(brick.x + brick.width / 2, brick.y + brick.height / 2);
+                            shake(5, 0.1);
+                            sounds.brickBreak();
+
+                            // Chain reaction
+                            if (brick.type === 'chain') {
+                                chainReaction(brick);
+                                shake(10, 0.2);
+                                sounds.chainReaction();
+                                unlockAchievement('chain_reaction');
+                            }
+                        } else {
+                            sounds.brickHit();
+                        }
+
+                        // Bounce (unless fireball)
+                        if (!ball.fireball) {
+                            // Determine which side was hit
+                            const ballBottom = ball.y + ball.radius;
+                            const ballTop = ball.y - ball.radius;
+                            const ballRight = ball.x + ball.radius;
+                            const ballLeft = ball.x - ball.radius;
+
+                            const brickBottom = brick.y + brick.height;
+                            const brickTop = brick.y;
+                            const brickRight = brick.x + brick.width;
+                            const brickLeft = brick.x;
+
+                            const fromLeft = ballRight - brickLeft;
+                            const fromRight = brickRight - ballLeft;
+                            const fromTop = ballBottom - brickTop;
+                            const fromBottom = brickBottom - ballTop;
+
+                            const minDist = Math.min(fromLeft, fromRight, fromTop, fromBottom);
+
+                            if (minDist === fromTop || minDist === fromBottom) {
+                                ball.vy *= -1;
+                            } else {
+                                ball.vx *= -1;
+                            }
+                        }
+                    }
+                });
+            });
+
+            // Remove dead balls
+            gameState.balls = gameState.balls.filter(ball => !ball.isDead());
+            if (gameState.balls.length === 0) {
+                loseLife();
+            }
+
+            // Bricks
+            gameState.bricks.forEach(brick => brick.update(dt));
+
+            // Power-ups
+            gameState.powerups.forEach(powerup => {
+                powerup.update(dt);
+
+                if (rectRectCollision(gameState.paddle, powerup)) {
+                    activatePowerUp(powerup.type);
+                    powerup.dead = true;
+                    sounds.powerupCollect();
+                    achievementState.progress.powerupsCollected++;
+                    checkAllAchievements();
+                }
+            });
+            gameState.powerups = gameState.powerups.filter(p => !p.dead);
+
+            // Particles
+            gameState.particles.forEach(p => p.update(dt));
+            gameState.particles = gameState.particles.filter(p => !p.isDead());
+
+            // Score popups
+            gameState.scorePopups.forEach(p => p.update(dt));
+            gameState.scorePopups = gameState.scorePopups.filter(p => !p.isDead());
+
+            // Lasers
+            gameState.lasers.forEach(laser => {
+                laser.update(dt);
+
+                // Laser-brick collision
+                gameState.bricks.forEach(brick => {
+                    if (brick.destroyed) return;
+                    if (rectRectCollision(laser, brick)) {
+                        laser.dead = true;
+                        achievementState.progress.ammoHits++;
+                        const destroyed = brick.hit();
+                        if (destroyed) {
+                            gameState.score += brick.maxDurability * 10;
+                            spawnParticles(brick.x + brick.width / 2, brick.y + brick.height / 2, brick.getColor());
+                            spawnPowerUp(brick.x + brick.width / 2, brick.y + brick.height / 2);
+                            achievementState.progress.bricksDestroyed++;
+                        }
+                        checkAllAchievements();
+                    }
+                });
+            });
+            gameState.lasers = gameState.lasers.filter(l => !l.dead);
+
+            checkLevelComplete();
+        }
+
+        // ============================================================
+        // RENDER LOGIC
+        // ============================================================
+
+        function render() {
+            // Clear with shake
+            ctx.save();
+            if (gameState.shakeTime > 0) {
+                const shakeX = (Math.random() - 0.5) * gameState.shakeAmount;
+                const shakeY = (Math.random() - 0.5) * gameState.shakeAmount;
+                ctx.translate(shakeX, shakeY);
+            }
+
+            // Background
+            const bgColor = LEVELS[gameState.currentLevel]?.background || '#0a0e27';
+            ctx.fillStyle = bgColor;
+            ctx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+
+            // Slow motion indicator
+            if (gameState.slowMotion) {
+                ctx.fillStyle = 'rgba(72, 219, 251, 0.1)';
+                ctx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+            }
+
+            if (gameState.state === STATE.MENU) {
+                renderMenu();
+            } else if (gameState.state === STATE.PLAYING || gameState.state === STATE.PAUSED) {
+                renderGame();
+                if (gameState.state === STATE.PAUSED) {
+                    renderPaused();
+                }
+            } else if (gameState.state === STATE.LEVEL_COMPLETE) {
+                renderGame();
+                renderLevelComplete();
+            } else if (gameState.state === STATE.GAME_OVER) {
+                renderGame();
+                renderGameOver();
+            }
+
+            ctx.restore();
+        }
+
+        function renderMenu() {
+            ctx.fillStyle = COLORS.text;
+            ctx.font = 'bold 48px Arial';
+            ctx.textAlign = 'center';
+            ctx.fillText('BRICK BREAKER', GAME_WIDTH / 2, 60);
+
+            ctx.font = '20px Arial';
+            ctx.fillText('Press SPACE or Click to Start', GAME_WIDTH / 2, 110);
+
+            // High Score and Sound
+            ctx.font = '16px Arial';
+            if (gameState.highScore > 0) {
+                ctx.fillStyle = COLORS.ui;
+                ctx.fillText(`High Score: ${gameState.highScore}`, GAME_WIDTH / 2, 140);
+            }
+            ctx.fillStyle = soundEnabled ? COLORS.ui : '#888888';
+            ctx.fillText(`Sound: ${soundEnabled ? 'ON' : 'OFF'} (Press S)`, GAME_WIDTH / 2, gameState.highScore > 0 ? 165 : 145);
+
+            // Controls (compact)
+            ctx.fillStyle = COLORS.text;
+            ctx.font = '14px Arial';
+            ctx.fillText('Controls: Arrows/Mouse • SPACE Launch • X Shoot • P Pause', GAME_WIDTH / 2, gameState.highScore > 0 ? 190 : 170);
+
+            // Achievements section
+            const achievementsY = gameState.highScore > 0 ? 215 : 195;
+            ctx.font = 'bold 20px Arial';
+            ctx.fillStyle = COLORS.ui;
+            ctx.fillText('ACHIEVEMENTS', GAME_WIDTH / 2, achievementsY);
+
+            const unlockedCount = achievementState.unlocked.length;
+            const totalCount = ACHIEVEMENTS.length;
+            ctx.font = '14px Arial';
+            ctx.fillStyle = '#cccccc';
+            ctx.fillText(`${unlockedCount}/${totalCount} Unlocked`, GAME_WIDTH / 2, achievementsY + 25);
+
+            // Achievement grid (3 columns, 5 rows)
+            const gridStartY = achievementsY + 50;
+            const cols = 5;
+            const iconSize = 50;
+            const spacing = 10;
+            const gridWidth = cols * (iconSize + spacing) - spacing;
+            const startX = (GAME_WIDTH - gridWidth) / 2;
+
+            ACHIEVEMENTS.forEach((ach, index) => {
+                const col = index % cols;
+                const row = Math.floor(index / cols);
+                const x = startX + col * (iconSize + spacing);
+                const y = gridStartY + row * (iconSize + spacing);
+
+                const isUnlocked = achievementState.unlocked.includes(ach.id);
+
+                // Background
+                ctx.fillStyle = isUnlocked ? 'rgba(255, 215, 0, 0.2)' : 'rgba(0, 0, 0, 0.5)';
+                ctx.fillRect(x, y, iconSize, iconSize);
+
+                // Border
+                ctx.strokeStyle = isUnlocked ? '#FFD700' : '#555555';
+                ctx.lineWidth = 2;
+                ctx.strokeRect(x, y, iconSize, iconSize);
+
+                // Icon
+                ctx.font = `${iconSize * 0.6}px Arial`;
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillStyle = isUnlocked ? '#ffffff' : '#333333';
+                ctx.fillText(ach.icon, x + iconSize / 2, y + iconSize / 2);
+
+                // Lock icon for locked achievements
+                if (!isUnlocked) {
+                    ctx.font = `${iconSize * 0.3}px Arial`;
+                    ctx.fillStyle = '#666666';
+                    ctx.fillText('🔒', x + iconSize / 2, y + iconSize / 2 + iconSize * 0.25);
+                }
+            });
+
+            // Check for hovered achievement
+            let hoveredAch = null;
+            ACHIEVEMENTS.forEach((ach, index) => {
+                const col = index % cols;
+                const row = Math.floor(index / cols);
+                const x = startX + col * (iconSize + spacing);
+                const y = gridStartY + row * (iconSize + spacing);
+
+                if (gameState.mouse.x >= x && gameState.mouse.x <= x + iconSize &&
+                    gameState.mouse.y >= y && gameState.mouse.y <= y + iconSize) {
+                    hoveredAch = ach;
+                }
+            });
+
+            // Show achievement details at bottom
+            ctx.font = '14px Arial';
+            ctx.textAlign = 'center';
+            if (hoveredAch) {
+                const isUnlocked = achievementState.unlocked.includes(hoveredAch.id);
+                ctx.fillStyle = isUnlocked ? '#FFD700' : '#888888';
+                ctx.font = 'bold 16px Arial';
+                ctx.fillText(`${hoveredAch.icon} ${hoveredAch.name}`, GAME_WIDTH / 2, GAME_HEIGHT - 35);
+                ctx.font = '14px Arial';
+                ctx.fillStyle = '#cccccc';
+                ctx.fillText(hoveredAch.desc, GAME_WIDTH / 2, GAME_HEIGHT - 15);
+            } else {
+                ctx.fillStyle = '#888888';
+                ctx.font = '12px Arial';
+                ctx.fillText('Hover over icons to see details', GAME_WIDTH / 2, GAME_HEIGHT - 20);
+            }
+        }
+
+        function renderGame() {
+            // Particles (behind everything)
+            gameState.particles.forEach(p => p.render(ctx));
+
+            // Bricks
+            gameState.bricks.forEach(brick => {
+                if (!brick.destroyed) brick.render(ctx);
+            });
+
+            // Power-ups
+            gameState.powerups.forEach(p => p.render(ctx));
+
+            // Lasers
+            gameState.lasers.forEach(l => l.render(ctx));
+
+            // Balls
+            gameState.balls.forEach(ball => ball.render(ctx));
+
+            // Paddle
+            gameState.paddle.render(ctx);
+
+            // Score popups (above everything)
+            gameState.scorePopups.forEach(p => p.render(ctx));
+
+            // Flash effect overlay
+            if (gameState.flashEffect > 0) {
+                ctx.fillStyle = `rgba(255, 255, 255, ${gameState.flashEffect * 0.3})`;
+                ctx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+            }
+
+            // Enhanced combo visualization
+            if (gameState.combo > 2) {
+                ctx.save();
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'top';
+
+                // Combo color based on value
+                let comboColor;
+                if (gameState.combo >= 25) {
+                    // Rainbow effect for 25+
+                    const hue = (Date.now() / 50) % 360;
+                    comboColor = `hsl(${hue}, 100%, 60%)`;
+                } else if (gameState.combo >= 10) {
+                    comboColor = '#ff3333'; // Red
+                } else if (gameState.combo >= 6) {
+                    comboColor = '#ff9933'; // Orange
+                } else {
+                    comboColor = '#ffff33'; // Yellow
+                }
+
+                // Main combo text
+                const scale = gameState.comboScale;
+                ctx.font = `bold ${Math.floor(40 * scale)}px Arial`;
+
+                // Shadow
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+                ctx.fillText(`${gameState.combo}x COMBO!`, GAME_WIDTH / 2 + 3, 123);
+
+                // Main text
+                ctx.fillStyle = comboColor;
+                ctx.fillText(`${gameState.combo}x COMBO!`, GAME_WIDTH / 2, 120);
+
+                // Glow effect for high combos
+                if (gameState.combo >= 10) {
+                    ctx.shadowBlur = 20;
+                    ctx.shadowColor = comboColor;
+                    ctx.fillText(`${gameState.combo}x COMBO!`, GAME_WIDTH / 2, 120);
+                    ctx.shadowBlur = 0;
+                }
+
+                ctx.restore();
+            }
+
+            // Combo milestone celebration
+            if (gameState.comboMilestoneTime > 0) {
+                ctx.save();
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+
+                const alpha = Math.min(1, gameState.comboMilestoneTime);
+                const scale = 1 + (2 - gameState.comboMilestoneTime) * 0.5;
+
+                ctx.globalAlpha = alpha;
+                ctx.font = `bold ${Math.floor(60 * scale)}px Arial`;
+
+                // Shadow
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+                ctx.fillText(`${gameState.comboMilestone}x MILESTONE!`, GAME_WIDTH / 2 + 4, GAME_HEIGHT / 2 + 4);
+
+                // Main text
+                ctx.fillStyle = gameState.comboMilestone >= 25 ? '#ff00ff' : '#ffff00';
+                ctx.shadowBlur = 30;
+                ctx.shadowColor = ctx.fillStyle;
+                ctx.fillText(`${gameState.comboMilestone}x MILESTONE!`, GAME_WIDTH / 2, GAME_HEIGHT / 2);
+
+                ctx.restore();
+            }
+
+            // Achievement notification
+            if (achievementState.notification && achievementState.notificationTime > 0) {
+                ctx.save();
+                const notif = achievementState.notification;
+                const slideProgress = Math.min(1, (3.0 - achievementState.notificationTime) / 0.5);
+                const slideY = -100 + (slideProgress * 120);
+
+                // Background banner
+                ctx.fillStyle = 'rgba(0, 0, 0, 0.8)';
+                ctx.fillRect(0, slideY, GAME_WIDTH, 100);
+
+                // Gold border
+                ctx.fillStyle = '#FFD700';
+                ctx.fillRect(0, slideY, GAME_WIDTH, 5);
+                ctx.fillRect(0, slideY + 95, GAME_WIDTH, 5);
+
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'top';
+
+                // Title - different for new vs repeated
+                ctx.font = 'bold 20px Arial';
+                ctx.fillStyle = '#FFD700';
+                const title = achievementState.notificationIsNew
+                    ? '🏆 ACHIEVEMENT UNLOCKED! 🏆'
+                    : '✨ ACHIEVEMENT COMPLETED! ✨';
+                ctx.fillText(title, GAME_WIDTH / 2, slideY + 15);
+
+                // Achievement name
+                ctx.font = 'bold 24px Arial';
+                ctx.fillStyle = '#ffffff';
+                ctx.fillText(`${notif.icon} ${notif.name}`, GAME_WIDTH / 2, slideY + 45);
+
+                // Description
+                ctx.font = '16px Arial';
+                ctx.fillStyle = '#cccccc';
+                ctx.fillText(notif.desc, GAME_WIDTH / 2, slideY + 73);
+
+                ctx.restore();
+            }
+
+            // UI
+            renderUI();
+        }
+
+        function renderUI() {
+            ctx.textAlign = 'left';
+            ctx.fillStyle = COLORS.text;
+            ctx.font = 'bold 20px Arial';
+            ctx.fillText(`Score: ${gameState.score}`, 20, 30);
+            ctx.fillText(`Level: ${gameState.currentLevel + 1}`, 20, 55);
+
+            ctx.textAlign = 'right';
+            ctx.fillText(`Lives: ${gameState.lives}`, GAME_WIDTH - 20, 30);
+
+            // Display ammo count
+            ctx.fillStyle = POWERUP_TYPES.AMMO.color;
+            ctx.fillText(`Ammo: ${gameState.ammo} (Press X)`, GAME_WIDTH - 20, 55);
+
+            // Active power-up indicators
+            let yOffset = 80;
+            if (gameState.paddle.expandTime > 0) {
+                ctx.fillStyle = POWERUP_TYPES.EXPAND.color;
+                ctx.fillText(`Wide: ${Math.ceil(gameState.paddle.expandTime)}s`, GAME_WIDTH - 20, yOffset);
+                yOffset += 25;
+            }
+            if (gameState.paddle.stickyTime > 0) {
+                ctx.fillStyle = POWERUP_TYPES.STICKY.color;
+                ctx.fillText(`Sticky: ${Math.ceil(gameState.paddle.stickyTime)}s`, GAME_WIDTH - 20, yOffset);
+                yOffset += 25;
+            }
+            if (gameState.paddle.laserTime > 0) {
+                ctx.fillStyle = POWERUP_TYPES.LASER.color;
+                ctx.fillText(`Laser: ${Math.ceil(gameState.paddle.laserTime)}s`, GAME_WIDTH - 20, yOffset);
+                yOffset += 25;
+            }
+            if (gameState.slowMotion) {
+                ctx.fillStyle = POWERUP_TYPES.SLOW.color;
+                ctx.fillText(`Slow: ${Math.ceil(gameState.slowMotionTime)}s`, GAME_WIDTH - 20, yOffset);
+                yOffset += 25;
+            }
+            gameState.balls.forEach(ball => {
+                if (ball.fireball) {
+                    ctx.fillStyle = POWERUP_TYPES.FIRE.color;
+                    ctx.fillText(`Fire: ${Math.ceil(ball.fireballTime)}s`, GAME_WIDTH - 20, yOffset);
+                    yOffset += 25;
+                }
+            });
+
+            // Difficulty meter (bottom left)
+            ctx.textAlign = 'left';
+            ctx.font = '14px Arial';
+            ctx.fillStyle = '#ffffff';
+            ctx.fillText('Difficulty:', 20, GAME_HEIGHT - 35);
+
+            // Difficulty bar
+            const barWidth = 100;
+            const barHeight = 15;
+            const barX = 20;
+            const barY = GAME_HEIGHT - 25;
+
+            // Background
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+            ctx.fillRect(barX, barY, barWidth, barHeight);
+
+            // Fill based on level
+            const fillWidth = (gameState.difficultyLevel / 10) * barWidth;
+            let diffColor;
+            if (gameState.difficultyLevel <= 3) diffColor = '#00ff88';
+            else if (gameState.difficultyLevel <= 6) diffColor = '#ffff00';
+            else if (gameState.difficultyLevel <= 8) diffColor = '#ff9900';
+            else diffColor = '#ff3333';
+
+            ctx.fillStyle = diffColor;
+            ctx.fillRect(barX, barY, fillWidth, barHeight);
+
+            // Border
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(barX, barY, barWidth, barHeight);
+
+            // Level text
+            ctx.fillStyle = '#ffffff';
+            ctx.font = 'bold 12px Arial';
+            ctx.textAlign = 'center';
+            ctx.fillText(`${gameState.difficultyLevel}`, barX + barWidth / 2, barY + barHeight / 2 + 4);
+
+            // Difficulty increase notification
+            if (gameState.difficultyNotification > 0) {
+                ctx.save();
+                const alpha = Math.min(1, gameState.difficultyNotification);
+                ctx.globalAlpha = alpha;
+                ctx.textAlign = 'left';
+                ctx.font = 'bold 20px Arial';
+                ctx.fillStyle = '#ff3333';
+                ctx.fillText(`SPEED INCREASED!`, 20, GAME_HEIGHT - 60);
+                ctx.restore();
+            }
+        }
+
+        function renderPaused() {
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.85)';
+            ctx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+
+            ctx.fillStyle = COLORS.text;
+            ctx.font = 'bold 48px Arial';
+            ctx.textAlign = 'center';
+            ctx.fillText('PAUSED', GAME_WIDTH / 2, 80);
+
+            ctx.font = '20px Arial';
+            ctx.fillText('Press P to Resume', GAME_WIDTH / 2, 125);
+
+            // Power-ups guide
+            ctx.font = 'bold 24px Arial';
+            ctx.fillStyle = COLORS.ui;
+            ctx.fillText('POWER-UPS GUIDE', GAME_WIDTH / 2, 180);
+
+            ctx.font = '16px Arial';
+            ctx.textAlign = 'left';
+            let yPos = 220;
+            const leftCol = 80;
+            const rightCol = 440;
+
+            // Left column
+            // Wide Paddle
+            ctx.fillStyle = POWERUP_TYPES.EXPAND.color;
+            ctx.fillRect(leftCol, yPos - 12, 20, 20);
+            ctx.fillStyle = '#ffffff';
+            ctx.font = 'bold 14px Arial';
+            ctx.textAlign = 'center';
+            ctx.fillText(POWERUP_TYPES.EXPAND.symbol, leftCol + 10, yPos + 2);
+            ctx.textAlign = 'left';
+            ctx.font = '16px Arial';
+            ctx.fillText(POWERUP_TYPES.EXPAND.name + ' - Wider paddle temporarily', leftCol + 30, yPos);
+
+            // Multi-Ball
+            yPos += 35;
+            ctx.fillStyle = POWERUP_TYPES.MULTI.color;
+            ctx.fillRect(leftCol, yPos - 12, 20, 20);
+            ctx.fillStyle = '#ffffff';
+            ctx.font = 'bold 14px Arial';
+            ctx.textAlign = 'center';
+            ctx.fillText(POWERUP_TYPES.MULTI.symbol, leftCol + 10, yPos + 2);
+            ctx.textAlign = 'left';
+            ctx.font = '16px Arial';
+            ctx.fillText(POWERUP_TYPES.MULTI.name + ' - Spawn 2 extra balls', leftCol + 30, yPos);
+
+            // Slow Motion
+            yPos += 35;
+            ctx.fillStyle = POWERUP_TYPES.SLOW.color;
+            ctx.fillRect(leftCol, yPos - 12, 20, 20);
+            ctx.fillStyle = '#ffffff';
+            ctx.font = 'bold 14px Arial';
+            ctx.textAlign = 'center';
+            ctx.fillText(POWERUP_TYPES.SLOW.symbol, leftCol + 10, yPos + 2);
+            ctx.textAlign = 'left';
+            ctx.font = '16px Arial';
+            ctx.fillText(POWERUP_TYPES.SLOW.name + ' - Slows down time', leftCol + 30, yPos);
+
+            // Fireball
+            yPos += 35;
+            ctx.fillStyle = POWERUP_TYPES.FIRE.color;
+            ctx.fillRect(leftCol, yPos - 12, 20, 20);
+            ctx.fillStyle = '#ffffff';
+            ctx.font = 'bold 14px Arial';
+            ctx.textAlign = 'center';
+            ctx.fillText(POWERUP_TYPES.FIRE.symbol, leftCol + 10, yPos + 2);
+            ctx.textAlign = 'left';
+            ctx.font = '16px Arial';
+            ctx.fillText(POWERUP_TYPES.FIRE.name + ' - Destroys without bouncing', leftCol + 30, yPos);
+
+            // Right column
+            yPos = 220;
+
+            // Ammo
+            ctx.fillStyle = POWERUP_TYPES.AMMO.color;
+            ctx.fillRect(rightCol, yPos - 12, 20, 20);
+            ctx.fillStyle = '#ffffff';
+            ctx.font = 'bold 14px Arial';
+            ctx.textAlign = 'center';
+            ctx.fillText(POWERUP_TYPES.AMMO.symbol, rightCol + 10, yPos + 2);
+            ctx.textAlign = 'left';
+            ctx.font = '16px Arial';
+            ctx.fillText(POWERUP_TYPES.AMMO.name + ' - +5 shots (Press X)', rightCol + 30, yPos);
+
+            // Sticky Paddle
+            yPos += 35;
+            ctx.fillStyle = POWERUP_TYPES.STICKY.color;
+            ctx.fillRect(rightCol, yPos - 12, 20, 20);
+            ctx.fillStyle = '#ffffff';
+            ctx.font = 'bold 14px Arial';
+            ctx.textAlign = 'center';
+            ctx.fillText(POWERUP_TYPES.STICKY.symbol, rightCol + 10, yPos + 2);
+            ctx.textAlign = 'left';
+            ctx.font = '16px Arial';
+            ctx.fillText(POWERUP_TYPES.STICKY.name + ' - Ball sticks to paddle', rightCol + 30, yPos);
+
+            // Laser
+            yPos += 35;
+            ctx.fillStyle = POWERUP_TYPES.LASER.color;
+            ctx.fillRect(rightCol, yPos - 12, 20, 20);
+            ctx.fillStyle = '#ffffff';
+            ctx.font = 'bold 14px Arial';
+            ctx.textAlign = 'center';
+            ctx.fillText(POWERUP_TYPES.LASER.symbol, rightCol + 10, yPos + 2);
+            ctx.textAlign = 'left';
+            ctx.font = '16px Arial';
+            ctx.fillText(POWERUP_TYPES.LASER.name + ' - Auto-shoot with SPACE', rightCol + 30, yPos);
+
+            // Special Bricks section
+            yPos += 60;
+            ctx.font = 'bold 20px Arial';
+            ctx.fillStyle = COLORS.ui;
+            ctx.textAlign = 'center';
+            ctx.fillText('SPECIAL BRICKS', GAME_WIDTH / 2, yPos);
+
+            ctx.font = '16px Arial';
+            ctx.textAlign = 'left';
+            yPos += 30;
+
+            // Chain Reaction (marked with *)
+            ctx.fillStyle = COLORS.brick3;
+            ctx.fillRect(leftCol, yPos - 12, 30, 20);
+            ctx.fillStyle = '#ffffff';
+            ctx.font = 'bold 16px Arial';
+            ctx.textAlign = 'center';
+            ctx.fillText('*', leftCol + 15, yPos + 2);
+            ctx.textAlign = 'left';
+            ctx.font = '16px Arial';
+            ctx.fillText('Chain Reaction - Destroys nearby bricks', leftCol + 40, yPos);
+
+            // Moving Bricks
+            ctx.fillStyle = COLORS.brick2;
+            ctx.fillRect(rightCol - 20, yPos - 12, 30, 20);
+            ctx.fillStyle = '#ffffff';
+            ctx.font = '16px Arial';
+            ctx.fillText('Moving Bricks - Watch their pattern!', rightCol + 20, yPos);
+
+            // Return to Menu button (bottom left)
+            const buttonWidth = 180;
+            const buttonHeight = 40;
+            const buttonX = 20;
+            const buttonY = GAME_HEIGHT - 60;
+
+            // Check if mouse is hovering
+            const isHovering = gameState.mouse.x >= buttonX &&
+                               gameState.mouse.x <= buttonX + buttonWidth &&
+                               gameState.mouse.y >= buttonY &&
+                               gameState.mouse.y <= buttonY + buttonHeight;
+
+            // Button background
+            ctx.fillStyle = isHovering ? 'rgba(255, 70, 70, 0.8)' : 'rgba(200, 50, 50, 0.6)';
+            ctx.fillRect(buttonX, buttonY, buttonWidth, buttonHeight);
+
+            // Button border
+            ctx.strokeStyle = isHovering ? '#ff6666' : '#cc4444';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(buttonX, buttonY, buttonWidth, buttonHeight);
+
+            // Button text
+            ctx.fillStyle = '#ffffff';
+            ctx.font = 'bold 16px Arial';
+            ctx.textAlign = 'center';
+            ctx.fillText('Return to Menu', buttonX + buttonWidth / 2, buttonY + 25);
+
+            // Sound toggle at bottom center
+            ctx.textAlign = 'center';
+            ctx.font = '18px Arial';
+            ctx.fillStyle = soundEnabled ? COLORS.ui : '#888888';
+            ctx.fillText(`Sound: ${soundEnabled ? 'ON' : 'OFF'} (Press S to toggle)`, GAME_WIDTH / 2, GAME_HEIGHT - 30);
+        }
+
+        function renderLevelComplete() {
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+            ctx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+
+            ctx.fillStyle = COLORS.ui;
+            ctx.font = 'bold 48px Arial';
+            ctx.textAlign = 'center';
+            ctx.fillText('LEVEL COMPLETE!', GAME_WIDTH / 2, GAME_HEIGHT / 2 - 30);
+
+            ctx.fillStyle = COLORS.text;
+            ctx.font = '24px Arial';
+            ctx.fillText(`Score: ${gameState.score}`, GAME_WIDTH / 2, GAME_HEIGHT / 2 + 20);
+            ctx.fillText('Press SPACE for Next Level', GAME_WIDTH / 2, GAME_HEIGHT / 2 + 60);
+
+            // Return to Menu button (bottom left)
+            const buttonWidth = 180;
+            const buttonHeight = 40;
+            const buttonX = 20;
+            const buttonY = GAME_HEIGHT - 60;
+
+            // Check if mouse is hovering
+            const isHovering = gameState.mouse.x >= buttonX &&
+                               gameState.mouse.x <= buttonX + buttonWidth &&
+                               gameState.mouse.y >= buttonY &&
+                               gameState.mouse.y <= buttonY + buttonHeight;
+
+            // Button background
+            ctx.fillStyle = isHovering ? 'rgba(255, 70, 70, 0.8)' : 'rgba(200, 50, 50, 0.6)';
+            ctx.fillRect(buttonX, buttonY, buttonWidth, buttonHeight);
+
+            // Button border
+            ctx.strokeStyle = isHovering ? '#ff6666' : '#cc4444';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(buttonX, buttonY, buttonWidth, buttonHeight);
+
+            // Button text
+            ctx.fillStyle = '#ffffff';
+            ctx.font = 'bold 16px Arial';
+            ctx.textAlign = 'center';
+            ctx.fillText('Return to Menu', buttonX + buttonWidth / 2, buttonY + 25);
+        }
+
+        function renderGameOver() {
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+            ctx.fillRect(0, 0, GAME_WIDTH, GAME_HEIGHT);
+
+            ctx.fillStyle = '#ff6b6b';
+            ctx.font = 'bold 48px Arial';
+            ctx.textAlign = 'center';
+            ctx.fillText('GAME OVER', GAME_WIDTH / 2, GAME_HEIGHT / 2 - 30);
+
+            ctx.fillStyle = COLORS.text;
+            ctx.font = '24px Arial';
+            ctx.fillText(`Final Score: ${gameState.score}`, GAME_WIDTH / 2, GAME_HEIGHT / 2 + 20);
+
+            if (gameState.score === gameState.highScore && gameState.score > 0) {
+                ctx.fillStyle = COLORS.ui;
+                ctx.fillText('NEW HIGH SCORE!', GAME_WIDTH / 2, GAME_HEIGHT / 2 + 50);
+                ctx.fillStyle = COLORS.text;
+                ctx.fillText('Press SPACE to Play Again', GAME_WIDTH / 2, GAME_HEIGHT / 2 + 90);
+            } else {
+                ctx.fillText(`High Score: ${gameState.highScore}`, GAME_WIDTH / 2, GAME_HEIGHT / 2 + 50);
+                ctx.fillText('Press SPACE to Play Again', GAME_WIDTH / 2, GAME_HEIGHT / 2 + 90);
+            }
+
+            // Return to Menu button (bottom left)
+            const buttonWidth = 180;
+            const buttonHeight = 40;
+            const buttonX = 20;
+            const buttonY = GAME_HEIGHT - 60;
+
+            // Check if mouse is hovering
+            const isHovering = gameState.mouse.x >= buttonX &&
+                               gameState.mouse.x <= buttonX + buttonWidth &&
+                               gameState.mouse.y >= buttonY &&
+                               gameState.mouse.y <= buttonY + buttonHeight;
+
+            // Button background
+            ctx.fillStyle = isHovering ? 'rgba(255, 70, 70, 0.8)' : 'rgba(200, 50, 50, 0.6)';
+            ctx.fillRect(buttonX, buttonY, buttonWidth, buttonHeight);
+
+            // Button border
+            ctx.strokeStyle = isHovering ? '#ff6666' : '#cc4444';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(buttonX, buttonY, buttonWidth, buttonHeight);
+
+            // Button text
+            ctx.fillStyle = '#ffffff';
+            ctx.font = 'bold 16px Arial';
+            ctx.textAlign = 'center';
+            ctx.fillText('Return to Menu', buttonX + buttonWidth / 2, buttonY + 25);
+        }
+
+        // ============================================================
+        // INPUT HANDLING
+        // ============================================================
+
+        document.addEventListener('keydown', (e) => {
+            gameState.keys[e.key] = true;
+
+            if (e.key === ' ') {
+                e.preventDefault();
+
+                if (gameState.state === STATE.MENU) {
+                    startGame();
+                } else if (gameState.state === STATE.PLAYING) {
+                    gameState.balls.forEach(ball => {
+                        if (ball.stuck) {
+                            ball.launch(-Math.PI / 2 + randomBetween(-0.3, 0.3));
+                        }
+                    });
+
+                    // Fire lasers
+                    if (gameState.paddle.laserTime > 0) {
+                        gameState.lasers.push(new Laser(gameState.paddle.x + 7, gameState.paddle.y));
+                        gameState.lasers.push(new Laser(gameState.paddle.x + gameState.paddle.width - 7, gameState.paddle.y));
+                        sounds.laserShoot();
+                    }
+                } else if (gameState.state === STATE.LEVEL_COMPLETE) {
+                    nextLevel();
+                } else if (gameState.state === STATE.GAME_OVER) {
+                    startGame();
+                }
+            }
+
+            if (e.key === 'p' || e.key === 'P') {
+                if (gameState.state === STATE.PLAYING) {
+                    gameState.state = STATE.PAUSED;
+                } else if (gameState.state === STATE.PAUSED) {
+                    gameState.state = STATE.PLAYING;
+                }
+            }
+
+            if (e.key === 's' || e.key === 'S') {
+                toggleSound();
+            }
+
+            if (e.key === 'ArrowLeft') {
+                gameState.paddle.vx = -gameState.paddle.speed;
+            }
+            if (e.key === 'ArrowRight') {
+                gameState.paddle.vx = gameState.paddle.speed;
+            }
+
+            // Shoot ammo with X key
+            if ((e.key === 'x' || e.key === 'X') && gameState.state === STATE.PLAYING) {
+                if (gameState.ammo > 0) {
+                    gameState.ammo--;
+                    gameState.lasers.push(new Laser(gameState.paddle.x + gameState.paddle.width / 2, gameState.paddle.y));
+                    sounds.laserShoot();
+                }
+            }
+        });
+
+        document.addEventListener('keyup', (e) => {
+            gameState.keys[e.key] = false;
+
+            if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+                gameState.paddle.vx = 0;
+            }
+        });
+
+        canvas.addEventListener('mousemove', (e) => {
+            const rect = canvas.getBoundingClientRect();
+            gameState.mouse.x = e.clientX - rect.left;
+            gameState.mouse.y = e.clientY - rect.top;
+
+            if (gameState.state === STATE.PLAYING) {
+                gameState.paddle.x = gameState.mouse.x - gameState.paddle.width / 2;
+                if (gameState.paddle.x < 0) gameState.paddle.x = 0;
+                if (gameState.paddle.x + gameState.paddle.width > GAME_WIDTH) {
+                    gameState.paddle.x = GAME_WIDTH - gameState.paddle.width;
+                }
+            }
+        });
+
+        canvas.addEventListener('click', () => {
+            // Check for "Return to Menu" button (same position for PAUSED, LEVEL_COMPLETE, GAME_OVER)
+            const buttonWidth = 180;
+            const buttonHeight = 40;
+            const buttonX = 20;
+            const buttonY = GAME_HEIGHT - 60;
+
+            const clickedButton = gameState.mouse.x >= buttonX &&
+                                  gameState.mouse.x <= buttonX + buttonWidth &&
+                                  gameState.mouse.y >= buttonY &&
+                                  gameState.mouse.y <= buttonY + buttonHeight;
+
+            if (gameState.state === STATE.MENU) {
+                startGame();
+            } else if (gameState.state === STATE.PAUSED) {
+                if (clickedButton) {
+                    // Return to menu
+                    gameState.state = STATE.MENU;
+                    gameState.score = 0;
+                    gameState.lives = 3;
+                    gameState.combo = 0;
+                    gameState.ammo = 3;
+                    gameState.difficultyLevel = 1;
+                    gameState.timeSinceLastIncrease = 0;
+                    achievementState.sessionShown = [];
+                }
+            } else if (gameState.state === STATE.LEVEL_COMPLETE) {
+                if (clickedButton) {
+                    // Return to menu
+                    gameState.state = STATE.MENU;
+                    gameState.score = 0;
+                    gameState.lives = 3;
+                    gameState.combo = 0;
+                    gameState.ammo = 3;
+                    gameState.difficultyLevel = 1;
+                    gameState.timeSinceLastIncrease = 0;
+                    achievementState.sessionShown = [];
+                }
+            } else if (gameState.state === STATE.GAME_OVER) {
+                if (clickedButton) {
+                    // Return to menu
+                    gameState.state = STATE.MENU;
+                    gameState.score = 0;
+                    gameState.lives = 3;
+                    gameState.combo = 0;
+                    gameState.ammo = 3;
+                    gameState.difficultyLevel = 1;
+                    gameState.timeSinceLastIncrease = 0;
+                    achievementState.sessionShown = [];
+                }
+            } else if (gameState.state === STATE.PLAYING) {
+                gameState.balls.forEach(ball => {
+                    if (ball.stuck) {
+                        ball.launch(-Math.PI / 2 + randomBetween(-0.3, 0.3));
+                    }
+                });
+
+                // Fire lasers
+                if (gameState.paddle.laserTime > 0) {
+                    gameState.lasers.push(new Laser(gameState.paddle.x + 7, gameState.paddle.y));
+                    gameState.lasers.push(new Laser(gameState.paddle.x + gameState.paddle.width - 7, gameState.paddle.y));
+                    sounds.laserShoot();
+                }
+            }
+        });
+
+        // ============================================================
+        // GAME LOOP
+        // ============================================================
+
+        let lastTime = 0;
+
+        function gameLoop(currentTime) {
+            const deltaTime = Math.min((currentTime - lastTime) / 1000, 0.1); // Cap at 100ms
+            lastTime = currentTime;
+
+            update(deltaTime);
+            render();
+
+            requestAnimationFrame(gameLoop);
+        }
+
+        // ============================================================
+        // INITIALIZATION
+        // ============================================================
+
+        initGame();
+        requestAnimationFrame(gameLoop);
+    </script>
+</body>
+</html>
